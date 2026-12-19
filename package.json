@@ -1,0 +1,33 @@
+{
+  "name": "betterdiscord-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A monorepo of BetterDiscord plugins built with TypeScript and Oxc",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r typecheck",
+    "test": "pnpm -r test && pnpm run test:scripts",
+    "test:scripts": "node --test \"scripts/release/test/*.test.ts\"",
+    "lint": "oxlint --deny-warnings .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test",
+    "change": "changeset add",
+    "change:status": "changeset status",
+    "release:version": "changeset version",
+    "release:github": "node scripts/release/publish-github.ts",
+    "release:github:dry": "node scripts/release/publish-github.ts --dry-run"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.0.3",
+    "@changesets/types": "^7.0.0",
+    "@types/node": "^22.0.0",
+    "oxfmt": "^0.62.0",
+    "oxlint": "^1.77.0",
+    "typescript": "^5.8.0"
+  },
+  "packageManager": "pnpm@12.18.0"
+}

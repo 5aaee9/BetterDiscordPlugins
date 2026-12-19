@@ -1,0 +1,31 @@
+{
+  "name": "@indexyz/bd-auto-translate",
+  "version": "0.1.0",
+  "description": "BetterDiscord plugin for LLM-powered batch message translation (OpenAI Chat, OpenAI Responses, Anthropic) built with Oxc + TypeScript",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm run typecheck && pnpm run build && pnpm run test",
+    "prepack": "pnpm run check"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.18",
+    "tsdown": "^0.23.1",
+    "typescript": "^5.8.0",
+    "vitest": "^4.1.10"
+  }
+}
