@@ -14,6 +14,11 @@ import {
 import { TranslationService } from "../src/translator.ts";
 import type { PluginSettings } from "../src/types/config.ts";
 import { createDefaultProvider, createDefaultSettings } from "../src/types/config.ts";
+import {
+  extractMessageContentParts,
+  hasMessageReference,
+  isReplyPreviewElement,
+} from "../src/utils/message-content.ts";
 import type { SavedPollTextNode } from "../src/utils/poll.ts";
 import {
   applyPollDomTranslations,
@@ -274,5 +279,95 @@ describe("Reply context formatting and end-to-end translation", () => {
     ]);
 
     service.destroy();
+  });
+});
+
+describe("Reply preview MessageContent extraction", () => {
+  it("detects repliedTextContent on either props.className or returned element className", () => {
+    expect(isReplyPreviewElement("repliedTextContent_c19a55", undefined)).toBe(true);
+    expect(isReplyPreviewElement(undefined, "markup_f8f345 repliedTextContent_c19a55")).toBe(true);
+    expect(isReplyPreviewElement("messageContent_c19a55", "markup_f8f345")).toBe(false);
+  });
+
+  it("extracts reply preview content across string, span, single-child, and icon-prefixed shapes", () => {
+    const editedSpan = { type: "span", props: { className: "edited_abc" } };
+    const leadingIcon = { type: "svg", props: { className: "repliedTextContentLeadingIcon_abc" } };
+    const plainSpan = {
+      type: "span",
+      props: { children: "What comes once 100% is reached?" },
+    };
+    const parsedEl = { type: "span", props: { parsed: ["Hello"] } };
+
+    // 1. Standard array child + edited span
+    expect(
+      extractMessageContentParts([["Hello"], editedSpan], undefined, false, "edited_abc"),
+    ).toEqual({
+      orig: ["Hello"],
+      extras: [editedSpan],
+    });
+
+    // 2. Late-2026 element with `parsed` prop
+    expect(
+      extractMessageContentParts([parsedEl, editedSpan], undefined, false, "edited_abc"),
+    ).toEqual({
+      orig: parsedEl,
+      extras: [editedSpan],
+    });
+
+    // 3. Reply preview with plain string in children array
+    expect(
+      extractMessageContentParts(
+        ["What comes once 100% is reached?", null],
+        "What comes once 100% is reached?",
+        true,
+      ),
+    ).toEqual({
+      orig: "What comes once 100% is reached?",
+      extras: [null],
+    });
+
+    // 4. Reply preview with leading icon + plain span without `parsed` prop
+    expect(
+      extractMessageContentParts(
+        [leadingIcon, plainSpan, editedSpan],
+        undefined,
+        true,
+        "edited_abc",
+      ),
+    ).toEqual({
+      orig: plainSpan,
+      extras: [leadingIcon, editedSpan],
+    });
+
+    // 5. Reply preview with single non-array child (string or element)
+    expect(extractMessageContentParts(plainSpan, undefined, true)).toEqual({
+      orig: plainSpan,
+      extras: [],
+    });
+    expect(extractMessageContentParts("Inline reply text", undefined, true)).toEqual({
+      orig: "Inline reply text",
+      extras: [],
+    });
+
+    // Non-reply plain string without parsed prop should not be falsely matched
+    expect(extractMessageContentParts("Just text", undefined, false)).toBeNull();
+  });
+
+  it("detects message references across camelCase and snake_case Discord payloads", () => {
+    expect(hasMessageReference({ id: "1", channel_id: "c1" })).toBe(false);
+    expect(
+      hasMessageReference({
+        id: "1",
+        channel_id: "c1",
+        messageReference: { message_id: "0", channel_id: "c1" },
+      }),
+    ).toBe(true);
+    expect(
+      hasMessageReference({
+        id: "1",
+        channel_id: "c1",
+        referenced_message: { id: "0", channel_id: "c1", content: "hi" },
+      }),
+    ).toBe(true);
   });
 });

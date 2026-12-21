@@ -28,6 +28,7 @@ Inspired by [Snusene/AutoTranslate](https://github.com/Snusene/BetterDiscordPlug
   - Right-click any message (or open the `...` message menu) → **Show Original / Show Translation** (`显示原文 / 显示译文`) and **Re-translate (LLM)** (`重新翻译 (LLM)`).
   - Auto-translation is **off by default** for servers and DMs (right-click message translation is always allowed).
   - Right-click any **server**, **channel**, **category**, or **thread** to set **Auto-Translate** / **Never Translate** (channel & thread rules always take precedence over server rules).
+  - **Triple-Space Input Translation**: quickly press `Space` 3 times in Discord's chat input box to translate your draft in-place into your configured input target language before sending.
 
 ## Build & Install
 

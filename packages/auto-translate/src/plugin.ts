@@ -30,6 +30,18 @@ import {
   insertMessageContextMenuGroup,
   insertScopeContextMenuGroup,
 } from "./utils/context-menu.ts";
+import type { DiscordComponentDispatch } from "./utils/input-translate.ts";
+import {
+  clearChatEditorText,
+  findChatEditorElement,
+  isMainChannelComposer,
+  readChatEditorText,
+  removeTrailingTriggerSpaces,
+  replaceChatEditorText,
+  stripTriggerSpaces,
+  TripleSpaceDetector,
+} from "./utils/input-translate.ts";
+import { extractMessageContentParts, isReplyPreviewElement } from "./utils/message-content.ts";
 import type { ExtractedPoll } from "./utils/poll.ts";
 import { extractPoll, formatPollForReplyContext } from "./utils/poll.ts";
 import {
@@ -155,6 +167,7 @@ export class LLMAutoTranslate
   private waitController: AbortController | null = null;
   private observer: IntersectionObserver | null = null;
   private observed = new WeakMap<Element, Map<string, ObservedTarget>>();
+  private intersectingNodes = new WeakSet<Element>();
   private visibleNodes = new Map<string, Set<Element>>();
   private unpatchContextMenus: Array<() => void> = [];
   private lastErrorToastAt = 0;
@@ -167,6 +180,17 @@ export class LLMAutoTranslate
   private MessageStore: typeof BdApi.Webpack.Stores.MessageStore | null = null;
   private ReferencedMessageStore: typeof BdApi.Webpack.Stores.ReferencedMessageStore | null = null;
   private SelectedChannelStore: typeof BdApi.Webpack.Stores.SelectedChannelStore | null = null;
+  private DraftStore: typeof BdApi.Webpack.Stores.DraftStore | null = null;
+  private componentDispatch: DiscordComponentDispatch | null = null;
+  private readonly tripleSpaceDetector = new TripleSpaceDetector();
+  private activeInputTranslation: {
+    editorEl: HTMLElement;
+    originalText: string;
+    isMain: boolean;
+    cancelled: boolean;
+  } | null = null;
+  private activeInputStatusEl: HTMLDivElement | null = null;
+  private activeInputContainerEl: HTMLElement | null = null;
 
   private myId: string | undefined;
   private parser: DiscordParser | null = null;
@@ -242,12 +266,15 @@ export class LLMAutoTranslate
     this.MessageStore = BdApi.Webpack.Stores.MessageStore;
     this.ReferencedMessageStore = BdApi.Webpack.Stores.ReferencedMessageStore ?? null;
     this.SelectedChannelStore = BdApi.Webpack.Stores.SelectedChannelStore;
+    this.DraftStore = BdApi.Webpack.Stores.DraftStore ?? null;
+    this.componentDispatch = this.findComponentDispatch();
 
     this.myId = this.UserStore.getCurrentUser()?.id;
     this.targetLanguage = this.resolveTargetLanguage();
     this.active = true;
     this.visibleNodes = new Map();
     this.observed = new WeakMap();
+    this.intersectingNodes = new WeakSet();
 
     this.cache = this.createCache();
     this.translator = this.createTranslator();
@@ -255,6 +282,11 @@ export class LLMAutoTranslate
     if (typeof IntersectionObserver !== "undefined") {
       this.observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
+          if (entry.isIntersecting) {
+            this.intersectingNodes.add(entry.target);
+          } else {
+            this.intersectingNodes.delete(entry.target);
+          }
           const targets = this.observed.get(entry.target);
           if (!targets) continue;
           for (const [key, target] of targets) {
@@ -342,12 +374,26 @@ export class LLMAutoTranslate
     });
 
     this.LocaleStore.addChangeListener(this.onLocaleChange);
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", this.onDocumentKeyDown, true);
+      document.addEventListener("compositionstart", this.onCompositionReset, true);
+      document.addEventListener("compositionend", this.onCompositionReset, true);
+    }
   }
 
   stop(): void {
     this.active = false;
     this.waitController?.abort();
     this.waitController = null;
+
+    if (typeof document !== "undefined") {
+      document.removeEventListener("keydown", this.onDocumentKeyDown, true);
+      document.removeEventListener("compositionstart", this.onCompositionReset, true);
+      document.removeEventListener("compositionend", this.onCompositionReset, true);
+    }
+    this.tripleSpaceDetector.reset();
+    this.activeInputTranslation = null;
+    this.clearInputStatusIndicator();
 
     this.translator.destroy();
     this.cache.close();
@@ -377,8 +423,7 @@ export class LLMAutoTranslate
     this.manuallyTranslated.clear();
   }
 
-  private resolveTargetLanguage(): { code: string; name: string } {
-    const configured = this.settings.targetLanguage;
+  private resolveLanguageSpec(configured: string): { code: string; name: string } {
     let code: string;
     if (configured === "_system") {
       code = getSystemLocale();
@@ -388,6 +433,255 @@ export class LLMAutoTranslate
       code = configured;
     }
     return { code, name: languageDisplayName(code) };
+  }
+
+  private resolveTargetLanguage(): { code: string; name: string } {
+    return this.resolveLanguageSpec(this.settings.targetLanguage);
+  }
+
+  private resolveInputTargetLanguage(): { code: string; name: string } {
+    const configured = this.settings.inputTargetLanguage;
+    if (!configured || configured === "_same") {
+      return this.resolveTargetLanguage();
+    }
+    return this.resolveLanguageSpec(configured);
+  }
+
+  private readonly onCompositionReset = (): void => {
+    this.tripleSpaceDetector.reset();
+  };
+
+  private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (!this.active || !this.settings.inputTranslateEnabled) return;
+
+    const editorEl = findChatEditorElement(event.target);
+    if (!editorEl) {
+      this.tripleSpaceDetector.reset();
+      return;
+    }
+
+    // While an input translation is in flight: Escape cancels and restores original text;
+    // typing new content hides the inline translating indicator immediately.
+    if (this.activeInputTranslation && this.activeInputTranslation.editorEl === editorEl) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        const pending = this.activeInputTranslation;
+        pending.cancelled = true;
+        this.clearInputStatusIndicator();
+        void replaceChatEditorText(editorEl, pending.originalText, {
+          componentDispatch: this.findComponentDispatch(),
+          isMainComposer: pending.isMain,
+        });
+        return;
+      }
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        this.clearInputStatusIndicator();
+      }
+    }
+
+    if (!this.tripleSpaceDetector.recordKeyDown(event, editorEl)) {
+      return;
+    }
+
+    const isMain = isMainChannelComposer(editorEl);
+    const channelId = this.SelectedChannelStore?.getChannelId();
+    const draft = isMain && channelId ? this.DraftStore?.getDraft?.(channelId, 0) : undefined;
+    const rawBeforeStrip = readChatEditorText(editorEl, draft);
+    const textToTranslate = stripTriggerSpaces(rawBeforeStrip);
+
+    // Ignore empty input or Discord slash commands.
+    if (!textToTranslate.trim() || textToTranslate.trimStart().startsWith("/")) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    void this.translateChatInput(editorEl, textToTranslate, isMain, channelId);
+  };
+
+  private findComponentDispatch(): DiscordComponentDispatch | null {
+    if (this.componentDispatch) return this.componentDispatch;
+    const found =
+      BdApi.Webpack.getModule<DiscordComponentDispatch>(
+        (m) => {
+          if (!m || typeof m !== "object") return false;
+          const d = m as DiscordComponentDispatch;
+          return (
+            typeof d.dispatchToLastSubscribed === "function" &&
+            typeof d.subscribe === "function" &&
+            (Boolean(d.hasSubscribers?.("INSERT_TEXT")) || Boolean(d.emitter?._events?.INSERT_TEXT))
+          );
+        },
+        { searchExports: true },
+      ) ?? null;
+    this.componentDispatch = found;
+    return found;
+  }
+
+  private showInputStatusIndicator(
+    editorEl: HTMLElement,
+    labelText: string,
+    previewText: string,
+  ): void {
+    this.clearInputStatusIndicator();
+    const doc = editorEl.ownerDocument;
+    if (!doc) return;
+    const container =
+      (editorEl.closest(
+        '[class*="textArea"], [class*="scrollableContainer"], [class*="channelTextArea"]',
+      ) as HTMLElement | null) ?? editorEl.parentElement;
+    if (!container) return;
+
+    const computed = doc.defaultView?.getComputedStyle(container);
+    if (computed && computed.position === "static") {
+      container.style.position = "relative";
+    }
+    container.setAttribute("data-lat-input-translating", "1");
+    this.activeInputContainerEl = container;
+
+    const el = doc.createElement("div");
+    el.className = "lat-input-status";
+    const spinner = doc.createElement("span");
+    spinner.className = "lat-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const label = doc.createElement("span");
+    label.className = "lat-input-status-label";
+    label.textContent = labelText;
+    el.append(spinner, label);
+
+    const compactPreview = previewText.replace(/\s+/g, " ").trim();
+    if (compactPreview) {
+      const preview = doc.createElement("span");
+      preview.className = "lat-input-status-preview";
+      preview.textContent = `「${compactPreview.length > 48 ? `${compactPreview.slice(0, 48)}…` : compactPreview}」`;
+      el.append(preview);
+    }
+
+    container.appendChild(el);
+    this.activeInputStatusEl = el;
+  }
+
+  private clearInputStatusIndicator(): void {
+    this.activeInputStatusEl?.remove();
+    this.activeInputStatusEl = null;
+    this.activeInputContainerEl?.removeAttribute("data-lat-input-translating");
+    this.activeInputContainerEl = null;
+  }
+
+  private async translateChatInput(
+    editorEl: HTMLElement,
+    textToTranslate: string,
+    isMain: boolean,
+    channelId: string | undefined,
+  ): Promise<void> {
+    const isZh = this.isChineseLocale();
+    if (this.activeInputTranslation) return;
+
+    if (!this.isProviderReadyForAutoTranslate()) {
+      BdApi.UI.showToast(
+        isZh
+          ? "请先在 LLMAutoTranslate 设置中配置已启用的模型 Provider 和 API Key。"
+          : "Please configure an enabled LLM provider and API key in LLMAutoTranslate settings.",
+        { type: "warning" },
+      );
+      return;
+    }
+
+    const targetLang = this.resolveInputTargetLanguage();
+    const channel = channelId ? this.ChannelStore?.getChannel(channelId) : undefined;
+    const guild = channel?.guild_id ? this.GuildStore?.getGuild(channel.guild_id) : undefined;
+    const currentUser = this.UserStore?.getCurrentUser();
+
+    const session = {
+      editorEl,
+      originalText: textToTranslate,
+      isMain,
+      cancelled: false,
+    };
+    this.activeInputTranslation = session;
+
+    this.showInputStatusIndicator(
+      editorEl,
+      isZh ? `正在翻译为 ${targetLang.name}...` : `Translating to ${targetLang.name}...`,
+      textToTranslate,
+    );
+
+    // Immediately clear the input box so the user gets instant visual feedback that
+    // translation has started (and so the editor is already cleanly empty when the result returns).
+    const cleared = await clearChatEditorText(editorEl, {
+      componentDispatch: this.findComponentDispatch(),
+      isMainComposer: isMain,
+    });
+
+    const canWriteBack = (): boolean => {
+      if (!this.active || session.cancelled || !editorEl.isConnected) return false;
+      // Read live editor state only (never fall back to debounced DraftStore when checking emptiness).
+      const current = stripTriggerSpaces(readChatEditorText(editorEl)).trim();
+      return cleared ? current === "" : current === textToTranslate.trim();
+    };
+
+    try {
+      const outcome = await this.translator.translateText(textToTranslate, {
+        targetLanguage: targetLang,
+        context: {
+          channelName: channel?.name,
+          guildName: guild?.name,
+          authorName: currentUser?.globalName ?? currentUser?.username,
+        },
+      });
+
+      if (!canWriteBack()) return;
+      this.clearInputStatusIndicator();
+
+      if (outcome.noTranslation || !outcome.translated.trim()) {
+        if (cleared) {
+          await replaceChatEditorText(editorEl, textToTranslate, {
+            componentDispatch: this.findComponentDispatch(),
+            isMainComposer: isMain,
+          });
+        } else {
+          await removeTrailingTriggerSpaces(editorEl, 2);
+        }
+        BdApi.UI.showToast(
+          isZh ? "输入内容已是目标语言" : `Input is already in ${targetLang.name}`,
+          { type: "info" },
+        );
+        return;
+      }
+
+      const replaced = await replaceChatEditorText(editorEl, outcome.translated, {
+        componentDispatch: this.findComponentDispatch(),
+        isMainComposer: isMain,
+      });
+      if (!replaced) {
+        BdApi.UI.showToast(
+          isZh
+            ? "译文已生成，但未能写入输入框，请重试"
+            : "Translation succeeded, but could not update the input box.",
+          { type: "warning" },
+        );
+      }
+    } catch (caught) {
+      if (!this.active || session.cancelled || isCancellationError(caught)) return;
+      this.clearInputStatusIndicator();
+      // Restore the user's original draft if we cleared it and they haven't typed anything new.
+      if (cleared && canWriteBack()) {
+        await replaceChatEditorText(editorEl, textToTranslate, {
+          componentDispatch: this.findComponentDispatch(),
+          isMainComposer: isMain,
+        });
+      }
+      const msg = formatTranslationError(caught);
+      BdApi.UI.showToast(isZh ? `输入翻译失败: ${msg}` : `Input translation failed: ${msg}`, {
+        type: "error",
+      });
+    } finally {
+      if (this.activeInputTranslation === session) {
+        this.activeInputTranslation = null;
+        this.clearInputStatusIndicator();
+      }
+    }
   }
 
   private isProviderReadyForAutoTranslate(): boolean {
@@ -452,28 +746,27 @@ export class LLMAutoTranslate
       MessageContent as unknown as Record<string, unknown>,
       "type",
       (_thisObj, args, ret) => {
-        const props = args[0] as { message?: DiscordMessage; className?: string } | undefined;
+        const props = args[0] as
+          | { message?: DiscordMessage; content?: unknown; className?: string }
+          | undefined;
         const msg = props?.message;
         if (!msg?.id) return;
-        const isReplyPreview = Boolean(props?.className?.includes("repliedTextContent"));
-
-        const retEl = ret as { props?: { children?: unknown } } | undefined;
-        if (!Array.isArray(retEl?.props?.children)) return;
+        const retEl = ret as
+          | { props?: { children?: unknown; className?: string } }
+          | null
+          | undefined;
+        if (!retEl?.props) return;
         if (!isTranslatableMessageType(msg)) return;
 
-        const kids = retEl.props.children as React.ReactNode[];
-        let idx = kids.findIndex((c) => Array.isArray(c));
-        // Discord (late Nov 2026+) wraps parsed message text in an element carrying a `parsed` prop.
-        if (idx < 0) {
-          idx = kids.findIndex((c) => {
-            const el = c as { props?: Record<string, unknown> } | null | undefined;
-            return Boolean(el?.props && "parsed" in el.props);
-          });
-        }
-        if (idx < 0) return;
-
-        const orig = kids[idx];
-        const extras = kids.filter((_, j) => j !== idx);
+        const isReplyPreview = isReplyPreviewElement(props?.className, retEl.props.className);
+        const extracted = extractMessageContentParts(
+          retEl.props.children,
+          props?.content,
+          isReplyPreview,
+          this.editedClassName,
+        );
+        if (!extracted) return;
+        const { orig, extras } = extracted;
 
         retEl.props.children = [
           BdApi.React.createElement(
@@ -751,19 +1044,31 @@ export class LLMAutoTranslate
     return isJunkText(stripped);
   }
 
-  private resolveReferencedMessage(msg: DiscordMessage): DiscordMessage | undefined {
-    const direct = msg.referenced_message ?? msg.referencedMessage;
-    if (direct) return direct;
-
+  resolveReferencedMessage(msg: DiscordMessage): DiscordMessage | undefined {
     const ref = msg.messageReference ?? msg.message_reference;
+    const refChannelId = ref?.channel_id ?? msg.channel_id;
+
+    const normalize = (
+      candidate: DiscordMessage | null | undefined,
+    ): DiscordMessage | undefined => {
+      if (!candidate?.id) return undefined;
+      if (candidate.channel_id) return candidate;
+      return { ...candidate, channel_id: refChannelId };
+    };
+
+    const direct = msg.referenced_message ?? msg.referencedMessage;
+    if (direct?.id) return normalize(direct);
+
     if (!ref?.message_id) return undefined;
 
-    const refChannelId = ref.channel_id ?? msg.channel_id;
     const fromStore = this.MessageStore?.getMessage(refChannelId, ref.message_id);
-    if (fromStore) return fromStore;
+    if (fromStore) return normalize(fromStore);
 
     const byRef = this.ReferencedMessageStore?.getMessageByReference?.(ref);
-    return byRef?.message ?? undefined;
+    if (byRef?.message) return normalize(byRef.message);
+
+    const byId = this.ReferencedMessageStore?.getMessage?.(refChannelId, ref.message_id);
+    return normalize(byId?.message);
   }
 
   private buildMessageContext(msg: DiscordMessage): PromptRenderContext {
@@ -1028,6 +1333,22 @@ export class LLMAutoTranslate
     if (extractedPoll) {
       this.dispatchPollTranslation(msg, extractedPoll, forceRetranslate);
     }
+
+    // Also translate the referenced reply preview if it is not yet rendered.
+    const refMsg = this.resolveReferencedMessage(msg);
+    const refRaw = refMsg?.content ?? "";
+    if (
+      refMsg?.id &&
+      refRaw.trim() &&
+      !this.getRenderedTranslation(refMsg) &&
+      !this.pending.has(refMsg.id)
+    ) {
+      this.manuallyTranslated.add(refMsg.id);
+      this.showingOriginal.delete(refMsg.id);
+      this.skipped.delete(refMsg.id);
+      this.failed.delete(refMsg.id);
+      this.dispatchMessageTranslation(refMsg, refRaw, stripNonTranslatable(refRaw), false);
+    }
   }
 
   retryMessage(msg: DiscordMessage): void {
@@ -1151,6 +1472,18 @@ export class LLMAutoTranslate
     map.set(key, target);
     if (isNewNode) {
       this.observer.observe(node);
+    } else if (this.intersectingNodes.has(node)) {
+      let nodes = this.visibleNodes.get(key);
+      if (!nodes) {
+        nodes = new Set();
+        this.visibleNodes.set(key, nodes);
+      }
+      nodes.add(node);
+      if (target.kind === "poll") {
+        this.considerPoll(target.msg);
+      } else {
+        this.considerMessage(target.msg);
+      }
     }
   }
 
@@ -1166,6 +1499,7 @@ export class LLMAutoTranslate
     map.delete(key);
     if (map.size === 0) {
       this.observed.delete(node);
+      this.intersectingNodes.delete(node);
       this.observer.unobserve(node);
     }
   }
@@ -1267,6 +1601,25 @@ export class LLMAutoTranslate
     return (this.LocaleStore?.locale ?? getSystemLocale()).toLowerCase().startsWith("zh");
   }
 
+  renderInlineReplyContent(entry: RenderedTranslationEntry): React.ReactNode {
+    const singleLine = entry.text.replace(/\s*\n+\s*/g, " ");
+    if (!entry.parsed?.inline && this.parser) {
+      const opts = {
+        channelId: entry.channelId,
+        guildId: this.ChannelStore?.getChannel(entry.channelId)?.guild_id,
+      };
+      const inline =
+        this.parser.parseInlineReply?.(singleLine, true, opts) ??
+        this.parser.parse(singleLine, true, opts);
+      entry.parsed = {
+        text: entry.parsed?.text ?? this.parser.parse(entry.text, true, opts),
+        raw: entry.parsed?.raw ?? this.parser.parse(entry.raw, true, opts),
+        inline,
+      };
+    }
+    return entry.parsed?.inline ?? singleLine;
+  }
+
   renderTranslationNode(
     entry: RenderedTranslationEntry,
     original: React.ReactNode,
@@ -1308,7 +1661,12 @@ export class LLMAutoTranslate
       );
 
     if (compact) {
-      return React.createElement("span", null, parsedText, ...cloneExtras("c"));
+      return React.createElement(
+        "span",
+        null,
+        this.renderInlineReplyContent(entry),
+        ...cloneExtras("c"),
+      );
     }
 
     if (displayMode === "bilingual") {
@@ -1431,11 +1789,24 @@ export class LLMAutoTranslate
     }
   }
 
+  private findObservedMessage(messageId: string): DiscordMessage | undefined {
+    const nodes = this.visibleNodes.get(`msg:${messageId}`);
+    if (!nodes) return undefined;
+    for (const node of nodes) {
+      const target = this.observed.get(node)?.get(`msg:${messageId}`);
+      if (target) return target.msg;
+    }
+    return undefined;
+  }
+
   private refreshVisibleMessages(): void {
     const channelId = this.SelectedChannelStore?.getChannelId();
     if (!channelId) return;
     for (const id of this.subs.keys()) {
-      const msg = this.MessageStore?.getMessage(channelId, id);
+      const msg =
+        this.MessageStore?.getMessage(channelId, id) ??
+        this.ReferencedMessageStore?.getMessage?.(channelId, id)?.message ??
+        this.findObservedMessage(id);
       if (msg) {
         if (msg.content?.trim()) this.considerMessage(msg);
         if (extractPoll(msg.poll)) this.considerPoll(msg);

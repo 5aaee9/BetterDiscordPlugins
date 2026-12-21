@@ -82,6 +82,11 @@ export interface DiscordParser {
     inline?: boolean,
     opts?: { channelId?: string; guildId?: string },
   ): React.ReactNode;
+  parseInlineReply?(
+    content: string,
+    inline?: boolean,
+    opts?: { channelId?: string; guildId?: string },
+  ): React.ReactNode;
 }
 
 export interface BdNetFetchOptions extends RequestInit {
@@ -172,6 +177,13 @@ export interface BdInstance {
 export interface BdApiStatic {
   new (pluginName: string): BdInstance;
   React: typeof React;
+  ReactDOM?: {
+    createPortal?(
+      children: React.ReactNode,
+      container: Element,
+      key?: string | null,
+    ): React.ReactPortal;
+  };
   Net: {
     fetch(url: string, options?: BdNetFetchOptions): Promise<Response>;
   };
@@ -205,9 +217,16 @@ export interface BdApiStatic {
         getMessageByReference?(
           ref: DiscordMessageReference,
         ): { state?: number; message?: DiscordMessage | null } | undefined;
+        getMessage?(
+          channelId: string,
+          messageId: string,
+        ): { state?: number; message?: DiscordMessage | null } | undefined;
       };
       SelectedChannelStore: {
         getChannelId(): string | undefined;
+      };
+      DraftStore?: {
+        getDraft?(channelId: string, type?: number): string;
       };
     };
     getModule<T = unknown>(

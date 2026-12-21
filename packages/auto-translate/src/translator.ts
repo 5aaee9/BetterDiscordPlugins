@@ -155,7 +155,11 @@ export class TranslationService {
 
   async translateText(
     raw: string,
-    options: { context?: PromptRenderContext; forceRetranslate?: boolean } = {},
+    options: {
+      context?: PromptRenderContext;
+      forceRetranslate?: boolean;
+      targetLanguage?: { code: string; name: string };
+    } = {},
   ): Promise<TranslationOutcome> {
     const settings = this.getSettings();
     const provider = this.getActiveProvider();
@@ -219,7 +223,11 @@ export class TranslationService {
    */
   async translateSegments(
     segments: readonly string[],
-    options: { context?: PromptRenderContext; forceRetranslate?: boolean } = {},
+    options: {
+      context?: PromptRenderContext;
+      forceRetranslate?: boolean;
+      targetLanguage?: { code: string; name: string };
+    } = {},
   ): Promise<TranslationOutcome[]> {
     if (segments.length === 0) return [];
 
@@ -231,7 +239,7 @@ export class TranslationService {
       );
     }
 
-    const target = this.getTargetLanguage();
+    const target = options.targetLanguage ?? this.getTargetLanguage();
     const template = resolvePromptTemplate(settings.activePromptId, settings.customPrompts);
     const promptFingerprint = getPromptCacheFingerprint(template, target.name);
     const batchKey = `${provider.id}:${provider.model}:${target.code}:${promptFingerprint}:${settings.batch.format}`;

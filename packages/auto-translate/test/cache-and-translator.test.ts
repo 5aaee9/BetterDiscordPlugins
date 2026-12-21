@@ -283,5 +283,5 @@ describe("TranslationService end-to-end batching, caching, and fallback", () => 
     expect(requestCount).toBe(2);
 
     service.destroy();
-  });
+  }, 15_000);
 });

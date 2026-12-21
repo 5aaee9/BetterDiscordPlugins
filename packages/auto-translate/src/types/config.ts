@@ -56,6 +56,8 @@ export interface PluginSettings {
   activePromptId: string;
   customPrompts: CustomPromptConfig[];
   targetLanguage: string;
+  inputTranslateEnabled: boolean;
+  inputTargetLanguage: string;
   displayMode: DisplayMode;
   defaultAutoTranslate: boolean;
   translateDms: boolean;
@@ -97,6 +99,26 @@ export const TARGET_LANGUAGES = [
   { code: "vi", label: "Vietnamese (Tiếng Việt)" },
   { code: "th", label: "Thai (ไทย)" },
   { code: "ar", label: "Arabic (العربية)" },
+] as const;
+
+export const INPUT_TARGET_LANGUAGES = [
+  { code: "en", label: "English" },
+  { code: "zh-CN", label: "Simplified Chinese (简体中文)" },
+  { code: "zh-TW", label: "Traditional Chinese (繁體中文)" },
+  { code: "ja", label: "Japanese (日本語)" },
+  { code: "ko", label: "Korean (한국어)" },
+  { code: "es", label: "Spanish (Español)" },
+  { code: "fr", label: "French (Français)" },
+  { code: "de", label: "German (Deutsch)" },
+  { code: "ru", label: "Russian (Русский)" },
+  { code: "pt", label: "Portuguese (Português)" },
+  { code: "it", label: "Italian (Italiano)" },
+  { code: "vi", label: "Vietnamese (Tiếng Việt)" },
+  { code: "th", label: "Thai (ไทย)" },
+  { code: "ar", label: "Arabic (العربية)" },
+  { code: "_same", label: "Follow Message Target Language" },
+  { code: "_discord", label: "Follow Discord Language" },
+  { code: "_system", label: "Follow System Language" },
 ] as const;
 
 export const DEFAULT_BATCH_SETTINGS: BatchSettings = {
@@ -155,6 +177,8 @@ export function createDefaultSettings(): PluginSettings {
     activePromptId: "default",
     customPrompts: [],
     targetLanguage: "_discord",
+    inputTranslateEnabled: true,
+    inputTargetLanguage: "en",
     displayMode: "replace",
     defaultAutoTranslate: false,
     translateDms: false,
@@ -349,6 +373,11 @@ export function normalizeSettings(saved: unknown): PluginSettings {
       typeof saved.targetLanguage === "string" && saved.targetLanguage.trim()
         ? saved.targetLanguage.trim()
         : defaults.targetLanguage,
+    inputTranslateEnabled: saved.inputTranslateEnabled !== false,
+    inputTargetLanguage:
+      typeof saved.inputTargetLanguage === "string" && saved.inputTargetLanguage.trim()
+        ? saved.inputTargetLanguage.trim()
+        : defaults.inputTargetLanguage,
     displayMode,
     defaultAutoTranslate,
     translateDms: Boolean(saved.translateDms),

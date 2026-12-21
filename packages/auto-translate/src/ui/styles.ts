@@ -108,6 +108,43 @@ export const PLUGIN_CSS = `
   margin-left: 5px;
   vertical-align: middle;
 }
+[data-lat-reply-hidden="1"] {
+  display: none !important;
+}
+.lat-reply-portal-host {
+  display: contents;
+}
+[data-lat-input-translating="1"] [class*="placeholder"] {
+  opacity: 0 !important;
+}
+.lat-input-status {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px;
+  color: var(--text-muted, #949ba4);
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.lat-input-status-label {
+  color: var(--text-normal, #dbdee1);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.lat-input-status-preview {
+  color: var(--text-muted, #949ba4);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .lat-poll-root {
   margin-top: 4px;
   display: flex;

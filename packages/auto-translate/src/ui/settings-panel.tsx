@@ -17,6 +17,7 @@ import {
   createDefaultProvider,
   DEFAULT_BASE_URLS,
   DEFAULT_MODELS,
+  INPUT_TARGET_LANGUAGES,
   TARGET_LANGUAGES,
 } from "../types/config.ts";
 import { isGuildAutoTranslateEnabled, setGuildRule } from "../utils/rules.ts";
@@ -449,6 +450,32 @@ export function SettingsPanel({ host }: { host: SettingsPanelHost }): React.Reac
               onChange={(v) => commit((prev) => ({ ...prev, translateOwnMessages: v }))}
             />
           </BdApi.Components.SettingItem>
+
+          <div className="lat-card" style={{ marginTop: 4 }}>
+            <div className="lat-section-title">Input Box Translation (Triple Space)</div>
+            <BdApi.Components.SettingItem
+              name="Translate Input on Triple Space"
+              note="Quickly press Space 3 times in Discord's chat input box to translate your draft in-place before sending."
+              inline
+            >
+              <BdApi.Components.SwitchInput
+                value={settings.inputTranslateEnabled}
+                onChange={(v) => commit((prev) => ({ ...prev, inputTranslateEnabled: v }))}
+              />
+            </BdApi.Components.SettingItem>
+
+            <div className="lat-field">
+              <label className="lat-label">Input Target Language</label>
+              <Dropdown
+                value={settings.inputTargetLanguage}
+                options={INPUT_TARGET_LANGUAGES.map((lang) => ({
+                  label: lang.label,
+                  value: lang.code,
+                }))}
+                onChange={(value) => commit((prev) => ({ ...prev, inputTargetLanguage: value }))}
+              />
+            </div>
+          </div>
 
           <div className="lat-card" style={{ marginTop: 4 }}>
             <div
